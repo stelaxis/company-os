@@ -33,6 +33,7 @@ The custom logo appears in the app chrome, sign-in screens, and browser tab on e
 | `aiGateway` | Deployment-managed model catalog | Enabled by default over the Workers AI binding; which providers to advertise, and which gateway |
 | `context` | Context sharing boundary, snapshot KV, and optional Artifacts repositories | `null` to scope data to the public origin, or a pinned stable label; automatic or existing KV; Git-backed collections disabled or enabled |
 | `book` | The Git directory the Book Gatekeeper mirrors read-only | Repository owner, name, branch, and directory prefix; the credential is the `GITHUB_TOKEN` secret |
+| `google` | Google Gatekeeper policy | `driveAccess`: `"read"` keeps every Drive connection read-only, `"write"` allows write connections; see [Google](#google) |
 | `mcpPortal` | The organization's MCP server portal | Portal endpoint, connector name, authentication mode, and whether upstream annotations may auto-approve |
 | `customGatekeeper` | Example integration identity and guidance | Organization-specific display text |
 | `errorReporting` | Private explicit-issue destination | Console Reporter enabled state, environment, and release metadata |
@@ -43,7 +44,7 @@ Secrets are never valid values in this file. Install them interactively with Wra
 
 ### Workers and routing
 
-The deployment is eleven Workers. Keep their names unique: service bindings use these names, so update and deploy them together.
+The deployment is twelve Workers. Keep their names unique: service bindings use these names, so update and deploy them together.
 
 | Worker | Role |
 | --- | --- |
@@ -52,7 +53,8 @@ The deployment is eleven Workers. Keep their names unique: service bindings use 
 | `context` | The Context Gatekeeper. |
 | `scheduler` | The Scheduler Gatekeeper, which gives agents scheduled and recurring work. |
 | `github` | The GitHub Gatekeeper. Each user connects their own account through it; see [GitHub](#github) below. |
-| `google` | The Google Gatekeeper: Gmail, Docs, Sheets, Calendar, and BigQuery; see [Google](#google) below. |
+| `google` | The Google Gatekeeper: Gmail, Docs, Sheets, Slides, Drive, Calendar, Chat, and BigQuery; see [Google](#google) below. |
+| `pdfRenderer` | Upstream's PDF renderer: PDFium in an isolate of its own, which the Google Gatekeeper binds to draw the pages of scanned PDFs. Not a Gatekeeper. |
 | `slack` | The Slack Gatekeeper, read-only over workspaces, conversations, and threads; see [Slack](#slack) below. |
 | `customGatekeeper` | This repository's example integration. |
 | `book` | The Book Gatekeeper, which mirrors a Git directory read-only on a cron. |
@@ -61,7 +63,7 @@ The deployment is eleven Workers. Keep their names unique: service bindings use 
 
 Context and Scheduler are *ambient*: upstream's release marks both `PREINSTALL`, so the hosted flow installs them on every instance and this starter deploys them for the same reason. Neither takes configuration beyond its name — the Scheduler takes none at all.
 
-Only the router takes a route; the other ten are reachable only over service bindings, and the deploy turns off `workers.dev` and [Preview URLs](https://developers.cloudflare.com/workers/configuration/previews/) on all eleven. That keeps the router the single Access-protected way in.
+Only the router takes a route; the other eleven are reachable only over service bindings, and the deploy turns off `workers.dev` and [Preview URLs](https://developers.cloudflare.com/workers/configuration/previews/) on all twelve. That keeps the router the single Access-protected way in.
 
 For production, set a [Custom Domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) on it:
 
@@ -137,12 +139,14 @@ Upstream's [`gatekeeper-google`](../cloudflare-os/packages/gatekeeper-google/REA
 | Google Docs | Read, edit, and create the documents a user picks | `documents`, plus read-only Drive metadata for the picker |
 | Google Sheets | Read the spreadsheets a user picks and, with approval, edit and create them | `spreadsheets`, plus read-only Drive metadata for the picker |
 | Google Slides | Read, edit, create, and render thumbnails of the presentations a user picks | `presentations`, plus read-only Drive metadata for the picker |
-| Google Drive | Discover and read files across a whole account, a folder, or one file, including the text of PDFs | `drive.readonly` (restricted), plus the read-only Docs, Sheets, and Slides scopes |
+| Google Drive | Discover and read files across a whole account, a folder, or one file, including the text of PDFs; read-only here (see below) | `drive.readonly` (restricted), plus the read-only Docs, Sheets, and Slides scopes |
 | Google Calendar | List calendars and manage events on the ones a user picks | `calendar.events`, `calendar.calendarlist.readonly` |
 | Google Chat | Read spaces, direct messages, and threads and, with approval, send, edit, and react; a whole-account connection can also start conversations with people in the organization's directory | `chat.spaces.readonly`, `chat.messages`, `chat.memberships.readonly`, and for a whole-account connection `chat.users.readstate.readonly`, `chat.spaces.create`, `directory.readonly` |
 | BigQuery | Dry-run and run read-only SQL against a chosen project, optionally narrowed to a dataset or table | `bigquery` |
 
-Scopes are requested per resource rather than all at once: connecting a spreadsheet asks for the Sheets scopes and nothing else. Drive reads a PDF's text with Workers AI's `toMarkdown()` over the Worker's own `AI` binding, which its base config declares and the deploy carries over; no gateway is configured for it. BigQuery takes the broad `bigquery` scope instead of `bigquery.readonly` because dry-runs go through `jobs.insert`; the Gatekeeper enforces read-only SQL and the connection's resource scope itself.
+Scopes are requested per resource rather than all at once: connecting a spreadsheet asks for the Sheets scopes and nothing else. Drive reads a PDF's text with Workers AI's `toMarkdown()` over the Worker's own `AI` binding, which its base config declares and the deploy carries over; no gateway is configured for it. Pages without text (scans) go to a Workers AI vision model, drawn first by the `pdfRenderer` Worker the Gatekeeper binds as `PDF_RENDERER`; the deploy points that binding at this deployment's renderer and deploys the renderer first.
+
+Upstream also lets a Drive connection make changes (edit, move, rename, re-share) when the user connects it with write access, which requests the full `drive` scope. `google.driveAccess` in `deployment.jsonc` caps that for the whole deployment and is written to the Worker as `GOOGLE_DRIVE_ACCESS`. This deployment sets `"read"`: no Drive connection can be made with write access, and the full `drive` scope is never requested. Docs, Sheets, and Slides connections keep their own write scopes either way. Changing the value takes a redeploy. BigQuery takes the broad `bigquery` scope instead of `bigquery.readonly` because dry-runs go through `jobs.insert`; the Gatekeeper enforces read-only SQL and the connection's resource scope itself.
 
 All eight are offered to every user by default. That is not a setting this repository writes — every bound Gatekeeper is offered, and `/admin` opts vendors and individual resources back *out*. Turning Gmail off deployment-wide is an admin action, not a redeploy.
 
@@ -337,7 +341,7 @@ Prefer wrapper-owned Workers and [service bindings](https://developers.cloudflar
 
 1. Record the current `cloudflare-os` gitlink for rollback.
 2. Update the submodule to the intended upstream commit.
-3. Review Workshop and Context Wrangler base-config changes and Gatekeeper contracts.
+3. Review Workshop and Context Wrangler base-config changes and Gatekeeper contracts. A base config that binds a Worker this repository does not deploy (as the Google Gatekeeper's `PDF_RENDERER` once did) makes `pnpm check` fail by name: add that Worker to `scripts/deploy.ts` and `deployment.jsonc`, deployed before whatever binds it. A new deployment-level variable whose upstream default widens access (as Drive's `GOOGLE_DRIVE_ACCESS` did) belongs in `deployment.jsonc`, written explicitly.
 4. Diff `cloudflare-os/pnpm-workspace.yaml`'s `catalog:` against this repository's and re-sync it. Three submodule packages — `workshop-shared`, `error-reporting`, and the `scripts` tooling package `error-reporting` depends on — are members of this workspace and resolve `catalog:` here, so a missing entry fails the install and a *stale* one silently gives the tree two copies of `capnweb` — a failure that only appears once the two installs are separate, as they are in CI. The block is a verbatim copy, so an empty `diff` of the two is the check; then confirm `pnpm-lock.yaml` resolves the shared toolchain to the versions `cloudflare-os/pnpm-lock.yaml` does.
 5. Run `pnpm install`, `pnpm --dir cloudflare-os install`, `pnpm lint`, and `pnpm check`.
 6. Deploy and verify Access, administrator access, storage, configured AI, Context, custom observations, and the Error Reporter query surface.

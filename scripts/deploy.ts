@@ -6,7 +6,9 @@ import { dirname, join, relative, resolve } from "node:path";
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 import { pnpmCommand } from "../cloudflare-os/scripts/pnpm-command.ts";
 import { resolveBinEntry } from "../cloudflare-os/scripts/bin-entry.ts";
-import { AI_GATEWAY_PROVIDERS, MCP_PORTAL_AUTH_KINDS } from "./deployment-config.ts";
+import {
+  AI_GATEWAY_PROVIDERS, GOOGLE_DRIVE_ACCESS_LEVELS, MCP_PORTAL_AUTH_KINDS,
+} from "./deployment-config.ts";
 import type {
   BaseConfigs,
   BuildCommand,
@@ -26,6 +28,7 @@ const packageDirs = {
   scheduler: "cloudflare-os/packages/gatekeeper-scheduler",
   github: "cloudflare-os/packages/gatekeeper-github",
   google: "cloudflare-os/packages/gatekeeper-google",
+  pdfRenderer: "cloudflare-os/packages/pdf-renderer",
   slack: "cloudflare-os/packages/gatekeeper-slack",
   customGatekeeper: "packages/custom-gatekeeper",
   book: "packages/gatekeeper-book",
@@ -46,6 +49,7 @@ const requiredPaths = [
   "workers.scheduler.name",
   "workers.github.name",
   "workers.google.name",
+  "workers.pdfRenderer.name",
   "workers.slack.name",
   "workers.customGatekeeper.name",
   "workers.book.name",
@@ -62,6 +66,7 @@ const requiredPaths = [
   "book.repo.name",
   "book.repo.branch",
   "book.repo.path",
+  "google.driveAccess",
   "mcpPortal.url",
   "mcpPortal.displayName",
   "mcpPortal.auth",
@@ -281,6 +286,11 @@ export function validateConfig(config: DeploymentConfig): DeploymentConfig {
 
   validateAiGateway(config);
   validateMcpPortal(config);
+  // Checked here, not left to the Worker: upstream reads any value but "write" as read-only, so a
+  // typo of "write" would deploy silently read-only, and one of "read" is the only safe miss.
+  if (!GOOGLE_DRIVE_ACCESS_LEVELS.includes(config.google.driveAccess)) {
+    throw new Error(`google.driveAccess must be one of ${GOOGLE_DRIVE_ACCESS_LEVELS.join(", ")}.`);
+  }
 
   if (typeof config.errorReporting.enabled !== "boolean") {
     throw new Error("Error reporting enabled must be a boolean.");
@@ -479,7 +489,7 @@ function setCommon(
   delete config.routes;
   if (route.customDomain) Object.assign(config, routeConfig(route));
   // The router is the Access-protected origin, and a preview URL is an unauthenticated path around
-  // it. Off on every Worker: the five behind the router have no business being publicly reachable
+  // it. Off on every Worker: the ones behind the router have no business being publicly reachable
   // either.
   config.preview_urls = false;
   config.observability = {
@@ -498,6 +508,30 @@ function setCommon(
   };
 }
 
+/**
+ * A base config's own service bindings, pointed at this deployment's Worker names.
+ *
+ * Upstream names the Workers a base config binds by their upstream names (`pdf-renderer`), which
+ * are not the names this deployment gives them. A binding to a Worker this script does not deploy
+ * throws rather than passing through: Cloudflare refuses an upload whose binding names a missing
+ * Worker, and a new upstream binding is a review item for the next submodule bump, not a deploy
+ * failure halfway through the sequence.
+ */
+function renameServices(
+  base: ProdWranglerConfig,
+  names: Record<string, string>,
+): ProdWranglerConfig["services"] {
+  return base.services?.map((binding) => {
+    const name = names[binding.service];
+    if (!name) {
+      throw new Error(
+        `${base.name}'s base config binds ${binding.binding} to "${binding.service}", a Worker ` +
+        "this deployment does not deploy. Add it to scripts/deploy.ts (see docs/customization.md#upgrade).");
+    }
+    return { ...binding, service: name };
+  });
+}
+
 export function generateConfigs(config: DeploymentConfig, bases: BaseConfigs): GeneratedConfigs {
   validateConfig(config);
   const router = structuredClone(bases.router);
@@ -506,6 +540,7 @@ export function generateConfigs(config: DeploymentConfig, bases: BaseConfigs): G
   const scheduler = structuredClone(bases.scheduler);
   const github = structuredClone(bases.github);
   const google = structuredClone(bases.google);
+  const pdfRenderer = structuredClone(bases.pdfRenderer);
   const slack = structuredClone(bases.slack);
   const customGatekeeper = structuredClone(bases.customGatekeeper);
   const book = structuredClone(bases.book);
@@ -687,10 +722,21 @@ export function generateConfigs(config: DeploymentConfig, bases: BaseConfigs): G
   // cloudflare-os/packages/gatekeeper-google/src/google.ts) and carries the same localhost default,
   // so it is derived here for the same reason.
   setCommon(google, config, config.workers.google.name);
-  google.vars = { BASE_URL: `${origin}/gatekeeper/google` };
+  google.vars = {
+    BASE_URL: `${origin}/gatekeeper/google`,
+    // Written rather than inherited: upstream's in-code default is "write", so leaving it out would
+    // let a submodule bump widen what a Drive connection may do without anyone deciding it.
+    GOOGLE_DRIVE_ACCESS: config.google.driveAccess,
+  };
   // One OAuth client behind all eight Google resource types -- Gmail, Docs, Sheets, Slides, Drive,
   // Calendar, Chat and BigQuery -- required for the same reason GitHub's is.
   google.secrets = { required: ["CLIENT_ID", "CLIENT_SECRET"] };
+  google.services = renameServices(google, { "pdf-renderer": config.workers.pdfRenderer.name });
+
+  // Nothing but the common block, like the Scheduler: the renderer has no vars, secrets or storage,
+  // and is reached only over the Google Gatekeeper's `PDF_RENDERER` binding to its `PdfRenderer`
+  // entrypoint. Its base `limits` (CPU time per page render) and wasm `rules` carry over unchanged.
+  setCommon(pdfRenderer, config, config.workers.pdfRenderer.name);
 
   // The third Gatekeeper reading BASE_URL the same way, down to the same localhost default and the
   // same throw on a path that does not match it (`getBaseUrl`/`getBasePath` in
@@ -749,8 +795,8 @@ export function generateConfigs(config: DeploymentConfig, bases: BaseConfigs): G
   }
 
   return {
-    router, workshop, context, scheduler, github, google, slack, customGatekeeper, book, mcpPortal,
-    ...(errorReporter && { errorReporter }),
+    router, workshop, context, scheduler, github, google, pdfRenderer, slack, customGatekeeper, book,
+    mcpPortal, ...(errorReporter && { errorReporter }),
   };
 }
 
@@ -806,6 +852,8 @@ export function buildCommands(config: DeploymentConfig): BuildCommand[] {
     // therefore uncached -- is the same.
     { args: submoduleBuild("@gadgets/google-gatekeeper", "build:configurator") },
     { args: submoduleBuild("@gadgets/google-gatekeeper") },
+    // The type check alone: the wasm and the capnweb-validate bundle are wrangler's own build step.
+    { args: submoduleBuild("@gadgets/pdf-renderer") },
     // And once more for Slack, whose three configurator bundles -- workspace, conversation and
     // thread -- `slack.ts` imports the same way.
     { args: submoduleBuild("@gadgets/slack-gatekeeper", "build:configurator") },
@@ -936,6 +984,7 @@ async function main(): Promise<void> {
     scheduler: await readJsonc(join(root, packageDirs.scheduler, "wrangler.jsonc")),
     github: await readJsonc(join(root, packageDirs.github, "wrangler.jsonc")),
     google: await readJsonc(join(root, packageDirs.google, "wrangler.jsonc")),
+    pdfRenderer: await readJsonc(join(root, packageDirs.pdfRenderer, "wrangler.jsonc")),
     slack: await readJsonc(join(root, packageDirs.slack, "wrangler.jsonc")),
     customGatekeeper: await readJsonc(join(root, packageDirs.customGatekeeper, "wrangler.jsonc")),
     book: await readJsonc(join(root, packageDirs.book, "wrangler.jsonc")),
@@ -957,6 +1006,9 @@ async function main(): Promise<void> {
     if (config.errorReporting.enabled) {
       deployWorker(packageDirs.errorReporter, deployArgs);
     }
+    // Before the Google Gatekeeper, whose PDF_RENDERER binding names it: Cloudflare refuses an
+    // upload that binds a Worker which does not exist yet.
+    deployWorker(packageDirs.pdfRenderer, deployArgs);
     deployWorker(packageDirs.context, deployArgs);
     deployWorker(packageDirs.scheduler, deployArgs);
     deployWorker(packageDirs.github, deployArgs);

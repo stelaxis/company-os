@@ -89,6 +89,16 @@ export interface BookConfig {
 /** How the MCP Portal Gatekeeper authenticates to the portal. */
 export type McpPortalAuth = "oauth" | "none" | "token";
 
+/**
+ * The most a Google Drive connection may do, written to the Google Gatekeeper as
+ * `GOOGLE_DRIVE_ACCESS`. Under `"read"` no Drive connection can be made with write access, so the
+ * full `drive` scope is never requested; Docs, Sheets and Slides connections are not affected.
+ */
+export type GoogleDriveAccess = "read" | "write";
+
+/** Every value {@link GoogleDriveAccess} allows, for validation and for error messages. */
+export const GOOGLE_DRIVE_ACCESS_LEVELS: readonly GoogleDriveAccess[] = ["read", "write"];
+
 /** Every mode {@link McpPortalAuth} allows, for validation and for error messages. */
 export const MCP_PORTAL_AUTH_KINDS: readonly McpPortalAuth[] = ["oauth", "none", "token"];
 
@@ -181,6 +191,12 @@ export interface DeploymentConfig {
      */
     google: { name: string };
     /**
+     * The upstream PDF renderer: PDFium in a Worker of its own, which the Google Gatekeeper binds as
+     * `PDF_RENDERER` to read the pages of Drive PDFs. Not a Gatekeeper and not routed; it has no
+     * configuration beyond this name, and it is deployed before the Google Gatekeeper that binds it.
+     */
+    pdfRenderer: { name: string };
+    /**
      * The Slack Gatekeeper, read-only across workspaces, conversations and threads. One Slack app's
      * `CLIENT_ID`/`CLIENT_SECRET` stand behind it, Wrangler secrets like the other two OAuth
      * Gatekeepers', so the Worker name is all this file carries.
@@ -200,6 +216,8 @@ export interface DeploymentConfig {
   /** Display text the example custom Gatekeeper serves to agents. */
   customGatekeeper: { name: string; message: string };
   book: BookConfig;
+  /** Deployment-wide policy for the Google Gatekeeper. */
+  google: { driveAccess: GoogleDriveAccess };
   /** The organization's MCP server portal, reached through the MCP Portal Gatekeeper. */
   mcpPortal: McpPortalConfig;
   /** Private explicit-issue destination. */
@@ -267,6 +285,7 @@ export interface GeneratedConfigs {
   scheduler: ProdWranglerConfig;
   github: ProdWranglerConfig;
   google: ProdWranglerConfig;
+  pdfRenderer: ProdWranglerConfig;
   slack: ProdWranglerConfig;
   customGatekeeper: ProdWranglerConfig;
   book: ProdWranglerConfig;
@@ -283,6 +302,7 @@ export interface BaseConfigs {
   scheduler: ProdWranglerConfig;
   github: ProdWranglerConfig;
   google: ProdWranglerConfig;
+  pdfRenderer: ProdWranglerConfig;
   slack: ProdWranglerConfig;
   customGatekeeper: ProdWranglerConfig;
   book: ProdWranglerConfig;

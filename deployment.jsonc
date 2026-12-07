@@ -50,6 +50,10 @@
     // Reference: docs/customization.md#google
     "google": { "name": "stelaxis-os-google" },
 
+    // Upstream's PDF renderer: PDFium in an isolate of its own, which the Google Gatekeeper binds to
+    // read the pages of Drive PDFs. No route, secrets or storage; deployed before the Google Worker.
+    "pdfRenderer": { "name": "stelaxis-os-pdf-renderer" },
+
     // The Slack Gatekeeper: read-only access to workspaces, channels, DMs and threads. It asks for
     // *user* token scopes, so each person connects their own Slack account and an agent sees
     // exactly what that person sees -- private channels and DMs included. One Slack app serves the
@@ -133,6 +137,16 @@
       "branch": "main",
       "path": "docs/book"
     }
+  },
+
+  // The Google Gatekeeper's deployment-wide policy.
+  "google": {
+    // "read" keeps every Google Drive connection read-only: none can be made with write access,
+    // so the full `drive` OAuth scope is never requested. "write" lets a user connect Drive with
+    // write access (edit, move, rename, re-share files), each change still subject to approval.
+    // Docs, Sheets and Slides connections are not affected by this setting.
+    // Reference: docs/customization.md#google
+    "driveAccess": "read"
   },
 
   // The organization's Cloudflare MCP server portal, offered to agents as one connector covering
