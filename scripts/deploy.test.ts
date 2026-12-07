@@ -20,6 +20,7 @@ const validConfig: DeploymentConfig = {
     scheduler: { name: "acme-cloudflare-os-scheduler" },
     github: { name: "acme-cloudflare-os-github" },
     google: { name: "acme-cloudflare-os-google" },
+    pdfRenderer: { name: "acme-cloudflare-os-pdf-renderer" },
     slack: { name: "acme-cloudflare-os-slack" },
     customGatekeeper: { name: "acme-cloudflare-os-custom" },
     book: { name: "acme-cloudflare-os-book" },
@@ -47,6 +48,7 @@ const validConfig: DeploymentConfig = {
     displayName: "Acme Book",
     repo: { owner: "acme", name: "acme", branch: "main", path: "docs/book" },
   },
+  google: { driveAccess: "read" },
   mcpPortal: {
     url: "https://mcp.example.com/mcp",
     displayName: "Acme MCP Portal",
@@ -90,6 +92,7 @@ async function baseConfigs(): Promise<BaseConfigs> {
     scheduler: await baseConfig("../cloudflare-os/packages/gatekeeper-scheduler/wrangler.jsonc"),
     github: await baseConfig("../cloudflare-os/packages/gatekeeper-github/wrangler.jsonc"),
     google: await baseConfig("../cloudflare-os/packages/gatekeeper-google/wrangler.jsonc"),
+    pdfRenderer: await baseConfig("../cloudflare-os/packages/pdf-renderer/wrangler.jsonc"),
     slack: await baseConfig("../cloudflare-os/packages/gatekeeper-slack/wrangler.jsonc"),
     customGatekeeper: await baseConfig("../packages/custom-gatekeeper/wrangler.jsonc"),
     book: await baseConfig("../packages/gatekeeper-book/wrangler.jsonc"),
@@ -467,7 +470,10 @@ test("gives the Google Gatekeeper one OAuth client and the base URL it redirects
   // value plus "/oauth", and its pathname is the base path the Worker answers on. The upstream
   // default is a localhost dev URL, so an absent value is a working deploy that redirects users to
   // their own machine.
-  assert.deepEqual(generated.google.vars, { BASE_URL: "https://os.example.com/gatekeeper/google" });
+  assert.deepEqual(generated.google.vars, {
+    BASE_URL: "https://os.example.com/gatekeeper/google",
+    GOOGLE_DRIVE_ACCESS: "read",
+  });
   assert.deepEqual(generated.google.secrets, { required: ["CLIENT_ID", "CLIENT_SECRET"] });
 
   // Reached by both, for the two different things this Gatekeeper does: vendor RPC from the
@@ -494,6 +500,55 @@ test("gives the Google Gatekeeper one OAuth client and the base URL it redirects
     .map(({ args }) => args)
     .filter((args) => args.includes("@gadgets/google-gatekeeper"));
   assert.deepEqual(builds.map((args) => args.at(-1)), ["build:configurator", "build"]);
+});
+
+test("points the Google Gatekeeper's PDF_RENDERER at this deployment's renderer", async () => {
+  const bases = await baseConfigs();
+  const generated = generateConfigs(validConfig, bases);
+
+  // Upstream's base binds the Worker by its upstream name, "pdf-renderer". Left as is, the binding
+  // names a Worker this deployment never deploys, and Cloudflare refuses the Google upload.
+  assert.deepEqual(generated.google.services, [{
+    binding: "PDF_RENDERER",
+    service: "acme-cloudflare-os-pdf-renderer",
+    entrypoint: "PdfRenderer",
+  }]);
+
+  assert.equal(generated.pdfRenderer.name, "acme-cloudflare-os-pdf-renderer");
+  assert.equal(generated.pdfRenderer.account_id, validConfig.accountId);
+  // No route of its own, like every Worker but the router.
+  assert.equal(generated.pdfRenderer.workers_dev, false);
+  assert.equal(generated.pdfRenderer.preview_urls, false);
+  assert.equal(generated.pdfRenderer.routes, undefined);
+  // PDFium's CPU budget and the wasm module rule are what make it render at all.
+  assert.deepEqual(generated.pdfRenderer.limits, bases.pdfRenderer.limits);
+  assert.deepEqual(generated.pdfRenderer.rules, bases.pdfRenderer.rules);
+});
+
+test("writes the Drive access cap the deployment chose, and refuses anything else", async () => {
+  const bases = await baseConfigs();
+  // Upstream's in-code default is "write", so the var is written either way: an unset one would
+  // follow whatever the submodule defaults to.
+  const write = generateConfigs(variant((c) => { c.google.driveAccess = "write"; }), bases);
+  assert.equal(write.google.vars!.GOOGLE_DRIVE_ACCESS, "write");
+  // Upstream reads every value but "write" as read-only, so a typo would deploy silently.
+  assert.throws(
+    () => generateConfigs(variant((c) => { c.google.driveAccess = "wirte"; }), bases),
+    /google.driveAccess must be one of read, write/);
+  assert.throws(
+    () => generateConfigs(variant((c) => { delete c.google; }), bases),
+    /google.driveAccess/);
+});
+
+test("refuses a base config that binds a Worker this deployment does not deploy", async () => {
+  const bases = await baseConfigs();
+  bases.google.services = [
+    ...bases.google.services!,
+    { binding: "SOMETHING_NEW", service: "something-new" },
+  ];
+  assert.throws(
+    () => generateConfigs(validConfig, bases),
+    /binds SOMETHING_NEW to "something-new", a Worker this deployment does not deploy/);
 });
 
 test("gives the Slack Gatekeeper one Slack app and the base URL it redirects to", async () => {
