@@ -83,7 +83,7 @@
   "access": {
     "issuer": "https://stelaxis.cloudflareaccess.com",
     "audience": "e1553fc438d5a65cee7fa582659c132c9a7da82c099f40c1792f096c900d64cb",
-    "admins": ["andrey.rudenko@stelaxis.com"]
+    "admins": ["andrey.rudenko@stelaxis.com", "alex.sher@stelaxis.com"]
   },
 
   // Model catalog served through Cloudflare AI Gateway. Enabled by default: the Workshop reaches
