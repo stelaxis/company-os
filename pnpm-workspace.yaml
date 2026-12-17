@@ -25,6 +25,11 @@ packages:
 # versions cloudflare-os/pnpm-lock.yaml does. The override below hands the vitest plugin the
 # catalog's exact miniflare, and only a wrangler whose own miniflare is that same one keeps the test
 # pool and the deploy on a single workerd stack.
+#
+# Deliberate drift, until upstream catches up: `vite` is 7.3.8 here and 7.3.6 in the submodule.
+# 7.3.6 has CVE-2026-140097 / GHSA-p4f5-76q4-ffq7 (dev-server RCE, critical, in CISA KEV); 7.3.8
+# is the first fixed 7.x. A patch bump of a build tool, so the split installs stay compatible.
+# Restore byte-identity when the submodule's catalog moves to >= 7.3.8.
 catalog:
   # 1.6.1+ patches workerd's unimplemented AsyncLocalStorage.prototype.disable(), which vitest 5.1
   # calls after every vi.mock() factory; on 1.6.0 each suite with a mock factory fails to load.
@@ -55,7 +60,7 @@ catalog:
   # Oxc's `decorator: { legacy: true }` does load them, but with TypeScript-legacy semantics that
   # differ from the Stage-3 lowering wrangler deploys, so it only works while capnweb-validate's
   # decorators ignore their `context` argument.
-  vite: 7.3.6
+  vite: 7.3.8
   vite-plus: ^1.8.0
   # Also a root devDependency. vite-plus pins this same vitest version for its own `vp test` (on its
   # bundled vite core) and has `@vitest/browser-playwright` as a peer, so with no vitest at the root
